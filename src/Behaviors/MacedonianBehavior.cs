@@ -269,8 +269,10 @@ namespace TheMacedonian.Behaviors
 
         private void OnMapEventEnded(MapEvent mapEvent)
         {
-            // Only track field battles for Right Hand purposes
-            if (mapEvent.EventType != MapEvent.BattleTypes.FieldBattle) return;
+            // Track battles for Right Hand purposes - include sieges and field battles
+            if (mapEvent.EventType != MapEvent.BattleTypes.FieldBattle && 
+                mapEvent.EventType != MapEvent.BattleTypes.Siege)
+                return;
 
             var kingdom = Clan.PlayerClan?.Kingdom;
             if (kingdom?.Leader == null) return;
@@ -278,46 +280,88 @@ namespace TheMacedonian.Behaviors
             // Already Right Hand? No need to track
             if (_isRightHand) return;
 
-            // Check if both player and ruler participated on the same side
-            bool playerParticipated = false;
-            bool rulerParticipated = false;
-            bool sameSide = false;
+            // Check if both player's party and ruler participated on the same side
+            // This works for both direct participation AND "Send Troops" simulated battles
+            bool playerPartyInvolved = false;
+            bool rulerPartyInvolved = false;
+            BattleSideEnum playerSide = BattleSideEnum.None;
+            BattleSideEnum rulerSide = BattleSideEnum.None;
 
-            foreach (var party in mapEvent.InvolvedParties)
+            // Check all parties on both sides
+            foreach (var side in new[] { BattleSideEnum.Attacker, BattleSideEnum.Defender })
             {
-                var leader = party.LeaderHero;
-                if (leader == Hero.MainHero)
-                {
-                    playerParticipated = true;
-                }
-                if (leader == kingdom.Leader)
-                {
-                    rulerParticipated = true;
-                }
-            }
+                var mapEventSide = mapEvent.GetMapEventSide(side);
+                if (mapEventSide == null) continue;
 
-            // Check if they were on the same side
-            if (playerParticipated && rulerParticipated)
-            {
-                var playerSide = mapEvent.GetMapEventSide(mapEvent.PlayerSide);
-                foreach (var party in playerSide.Parties)
+                foreach (var partyBase in mapEventSide.Parties)
                 {
-                    if (party.Party?.LeaderHero == kingdom.Leader)
+                    var party = partyBase.Party;
+                    if (party == null) continue;
+
+                    // Check if this is the player's party (works even in Send Troops)
+                    if (party == MobileParty.MainParty?.Party || 
+                        party.Owner == Hero.MainHero ||
+                        party.LeaderHero == Hero.MainHero)
                     {
-                        sameSide = true;
-                        break;
+                        playerPartyInvolved = true;
+                        playerSide = side;
+                    }
+
+                    // Check if this is the ruler's party
+                    if (party.LeaderHero == kingdom.Leader ||
+                        party.Owner == kingdom.Leader)
+                    {
+                        rulerPartyInvolved = true;
+                        rulerSide = side;
+                    }
+
+                    // Also check if player is in an army led by the ruler
+                    var mobileParty = party.MobileParty;
+                    if (mobileParty?.Army != null)
+                    {
+                        // If we're in the same army as the ruler
+                        if (mobileParty.Army.LeaderParty?.LeaderHero == kingdom.Leader)
+                        {
+                            if (party == MobileParty.MainParty?.Party)
+                            {
+                                playerPartyInvolved = true;
+                                playerSide = side;
+                            }
+                            rulerPartyInvolved = true;
+                            rulerSide = side;
+                        }
+                        // If the ruler is in our army (we're leading)
+                        if (mobileParty.Army.LeaderParty?.LeaderHero == Hero.MainHero)
+                        {
+                            foreach (var armyParty in mobileParty.Army.Parties)
+                            {
+                                if (armyParty.LeaderHero == kingdom.Leader)
+                                {
+                                    rulerPartyInvolved = true;
+                                    rulerSide = side;
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if (playerParticipated && rulerParticipated && sameSide && mapEvent.WinningSide == mapEvent.PlayerSide)
+            // Both must be on the same side and we must have won
+            bool sameSide = playerSide != BattleSideEnum.None && playerSide == rulerSide;
+            bool weWon = mapEvent.WinningSide == playerSide;
+
+            if (playerPartyInvolved && rulerPartyInvolved && sameSide && weWon)
             {
                 OnBattleWithRuler();
+
+                InformationManager.DisplayMessage(new InformationMessage(
+                    $"Fought alongside your liege! ({_battlesFoughtWithRuler}/{RequiredBattlesWithRuler} battles)",
+                    Colors.Green));
 
                 if (MCMSettings.Instance?.EnableDebugLogging ?? false)
                 {
                     InformationManager.DisplayMessage(new InformationMessage(
-                        $"[DEBUG] Battle with ruler! Total: {_battlesFoughtWithRuler}/{RequiredBattlesWithRuler}",
+                        $"[DEBUG] Battle type: {mapEvent.EventType}, PlayerSide: {playerSide}, Won: {weWon}",
                         Colors.Gray));
                 }
             }
